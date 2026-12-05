@@ -1,5 +1,5 @@
 // ============================================================
-// CyberStack — Arcade Tower Stack Game
+// Techni Stack — Arcade Tower Stack Game
 // Pure HTML5 Canvas, no external libraries
 // ============================================================
 
@@ -52,7 +52,7 @@
   let activeBlock = null;   // the currently moving block
   let particles = [];       // {x, y, vx, vy, life, color, size}
   let score = 0;
-  let highScore = parseInt(localStorage.getItem("cyberstack_high") || "0", 10) || 0;
+  let highScore = parseInt(localStorage.getItem("technistack_high") || "0", 10) || 0;
   let isNewHighScore = false;
   let combo = 0;            // consecutive "perfect" stacks
   let cameraY = 0;          // vertical camera offset
@@ -365,7 +365,7 @@
     if (score > highScore) {
       highScore = score;
       isNewHighScore = true;
-      localStorage.setItem("cyberstack_high", highScore);
+      localStorage.setItem("technistack_high", highScore);
     }
 
     if (isPerfect) {
@@ -610,7 +610,7 @@
     ctx.shadowBlur = 20 + pulse * 15;
     ctx.fillStyle = C.WHITE;
     ctx.font = `bold ${S * 0.12}px 'Courier New', monospace`;
-    ctx.fillText("CYBER", W / 2, H * 0.35);
+    ctx.fillText("TECHNI", W / 2, H * 0.35);
     ctx.fillStyle = C.CYAN;
     ctx.shadowColor = C.LIGHTBLUE;
     ctx.fillText("STACK", W / 2, H * 0.47);

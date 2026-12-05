@@ -1,4 +1,4 @@
-# CyberStack
+# Techni Stack
 
 An arcade-style tower stacking game with a cyberpunk/sci-fi aesthetic.
 
