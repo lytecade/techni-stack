@@ -39,9 +39,262 @@
   const SPEED_INCREMENT = 0.12;        // speed increase per block
   const MAX_SPEED = 9;
   const PARTICLE_COUNT = 18;           // particles per slice
+  const MAX_PARTICLES = 180;           // particle cap for performance
   const PERFECT_THRESHOLD = 0.015;     // tolerance fraction of S for "perfect" stack
   const GLOW_PULSE_MIN = 0.6;
   const GLOW_PULSE_MAX = 1.0;
+
+  // ---- Safe Storage Helpers ----
+  function storageGet(key, fallback) {
+    try {
+      const val = window.localStorage.getItem(key);
+      return val !== null ? val : fallback;
+    } catch (_e) {
+      return fallback;
+    }
+  }
+
+  function storageSet(key, value) {
+    try {
+      window.localStorage.setItem(key, String(value));
+    } catch (_e) {
+      // Ignore storage quota/security errors
+    }
+  }
+
+  // ---- Custom Web Audio SFX Engine ----
+  const sfx = (function () {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    let ctx = null;
+    let masterGain = null;
+    let compressor = null;
+    let noiseBuffer = null;
+    let muted = storageGet("technistack_muted", "0") === "1";
+    const stats = {
+      lastEvent: null,
+      totalEvents: 0,
+      counts: {
+        start: 0,
+        restart: 0,
+        stack: 0,
+        slice: 0,
+        perfect: 0,
+        newHighScore: 0,
+        gameOver: 0,
+        muteToggle: 0,
+      },
+    };
+
+    const PENTATONIC = [261.63, 293.66, 329.63, 392.00, 440.00, 523.25, 587.33, 659.25, 783.99, 880.00];
+
+    function record(eventName) {
+      stats.lastEvent = eventName;
+      stats.totalEvents++;
+      if (stats.counts[eventName] !== undefined) {
+        stats.counts[eventName]++;
+      }
+    }
+
+    function ensureContext() {
+      if (!AudioCtx) return null;
+      if (!ctx) {
+        try {
+          ctx = new AudioCtx();
+          compressor = ctx.createDynamicsCompressor();
+          compressor.threshold.value = -14;
+          compressor.knee.value = 18;
+          compressor.ratio.value = 6;
+          compressor.attack.value = 0.003;
+          compressor.release.value = 0.12;
+
+          masterGain = ctx.createGain();
+          masterGain.gain.value = muted ? 0 : 0.42;
+          masterGain.connect(compressor);
+          compressor.connect(ctx.destination);
+
+          // Reusable 0.3s white noise buffer
+          const len = Math.max(1, Math.floor(ctx.sampleRate * 0.3));
+          noiseBuffer = ctx.createBuffer(1, len, ctx.sampleRate);
+          const data = noiseBuffer.getChannelData(0);
+          for (let i = 0; i < len; i++) {
+            data[i] = Math.random() * 2 - 1;
+          }
+        } catch (_e) {
+          return null;
+        }
+      }
+      return ctx;
+    }
+
+    function unlock() {
+      const ac = ensureContext();
+      if (!ac) return;
+      if (ac.state === "suspended") {
+        try {
+          const p = ac.resume();
+          if (p && typeof p.catch === "function") p.catch(function () {});
+        } catch (_e) {}
+      }
+    }
+
+    function tone(freq, type, startOffset, dur, peakGain, endFreq) {
+      if (muted) return;
+      const ac = ensureContext();
+      if (!ac || !masterGain) return;
+      const now = ac.currentTime + startOffset;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(20, freq), now);
+      if (endFreq !== undefined) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + dur);
+      }
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(Math.max(0.0002, peakGain), now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.connect(gain);
+      gain.connect(masterGain);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    }
+
+    function playStart() {
+      unlock();
+      record("start");
+      tone(220, "triangle", 0, 0.09, 0.35, 330);
+      tone(330, "square", 0.055, 0.11, 0.16, 440);
+      tone(523.25, "sine", 0.11, 0.18, 0.25, 659.25);
+    }
+
+    function playRestart() {
+      unlock();
+      record("restart");
+      tone(196, "sawtooth", 0, 0.07, 0.16, 392);
+      tone(392, "triangle", 0.045, 0.12, 0.28, 523.25);
+      tone(659.25, "sine", 0.09, 0.16, 0.22);
+    }
+
+    function playStack(blockScore) {
+      unlock();
+      record("stack");
+      const note = PENTATONIC[Math.max(0, blockScore - 1) % PENTATONIC.length];
+      const octaveBoost = blockScore > 20 ? 1.5 : 1;
+      // Sub thud
+      tone(115, "sine", 0, 0.09, 0.42, 46);
+      // Ascending C-major pentatonic chime
+      tone(note * octaveBoost, "triangle", 0, 0.14, 0.26);
+    }
+
+    function playSlice(sliceRatio) {
+      unlock();
+      record("slice");
+      if (muted) return;
+      const ac = ensureContext();
+      if (!ac || !masterGain || !noiseBuffer) return;
+      const r = clamp(sliceRatio || 0.2, 0.05, 1);
+      const now = ac.currentTime;
+
+      // Bandpass filtered noise burst scaled by sliceRatio
+      const src = ac.createBufferSource();
+      src.buffer = noiseBuffer;
+      const filter = ac.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.setValueAtTime(900 + r * 2400, now);
+      filter.frequency.exponentialRampToValueAtTime(280 + r * 600, now + 0.12 + r * 0.08);
+      filter.Q.value = 3.2;
+
+      const gain = ac.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.18 + r * 0.2, now + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12 + r * 0.1);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(masterGain);
+      src.start(now);
+      src.stop(now + 0.28);
+
+      // Laser shear sweep
+      tone(1400 + r * 900, "sawtooth", 0, 0.07 + r * 0.06, 0.09 + r * 0.06, 260);
+    }
+
+    function playPerfect(comboCount) {
+      unlock();
+      record("perfect");
+      const semis = Math.min(Math.max(0, comboCount - 1), 12);
+      const ratio = Math.pow(2, semis / 12);
+      const base = 523.25 * ratio;
+      // Ascending crystalline shimmer chord
+      tone(base, "sine", 0, 0.24, 0.26);
+      tone(base * 1.25, "triangle", 0.035, 0.24, 0.18);
+      tone(base * 1.5, "sine", 0.07, 0.28, 0.2);
+      tone(base * 2, "sine", 0.105, 0.32, 0.14);
+    }
+
+    function playNewHighScore() {
+      unlock();
+      record("newHighScore");
+      const delay = 0.09;
+      tone(523.25, "triangle", delay, 0.16, 0.28);
+      tone(659.25, "triangle", delay + 0.08, 0.16, 0.28);
+      tone(783.99, "triangle", delay + 0.16, 0.18, 0.3);
+      tone(1046.5, "sine", delay + 0.24, 0.34, 0.32);
+    }
+
+    function playGameOver() {
+      unlock();
+      record("gameOver");
+      // Descending cyberpunk sawtooth power-down
+      tone(320, "sawtooth", 0, 0.48, 0.2, 52);
+      tone(160, "triangle", 0, 0.52, 0.26, 40);
+      // Minor triad echo
+      tone(220.0, "sine", 0.22, 0.38, 0.16);
+      tone(261.63, "sine", 0.28, 0.38, 0.14);
+      tone(329.63, "sine", 0.34, 0.42, 0.12);
+    }
+
+    function toggleMute() {
+      unlock();
+      muted = !muted;
+      storageSet("technistack_muted", muted ? "1" : "0");
+      if (masterGain && ctx) {
+        masterGain.gain.setValueAtTime(muted ? 0 : 0.42, ctx.currentTime);
+      }
+      record("muteToggle");
+      if (!muted) {
+        tone(660, "triangle", 0, 0.08, 0.22, 880);
+      }
+      return muted;
+    }
+
+    function isMuted() {
+      return muted;
+    }
+
+    function getStats() {
+      return {
+        ctxState: ctx ? ctx.state : "uninitialized",
+        muted: muted,
+        lastEvent: stats.lastEvent,
+        totalEvents: stats.totalEvents,
+        counts: Object.assign({}, stats.counts),
+      };
+    }
+
+    return {
+      unlock: unlock,
+      playStart: playStart,
+      playRestart: playRestart,
+      playStack: playStack,
+      playSlice: playSlice,
+      playPerfect: playPerfect,
+      playNewHighScore: playNewHighScore,
+      playGameOver: playGameOver,
+      toggleMute: toggleMute,
+      isMuted: isMuted,
+      getStats: getStats,
+    };
+  })();
 
   // ---- Game States ----
   const STATE = { TITLE: 0, PLAYING: 1, GAME_OVER: 2 };
@@ -52,16 +305,20 @@
   let activeBlock = null;   // the currently moving block
   let particles = [];       // {x, y, vx, vy, life, color, size}
   let score = 0;
-  let highScore = parseInt(localStorage.getItem("technistack_high") || "0", 10) || 0;
+  let highScore = Math.max(0, parseInt(storageGet("technistack_high", "0"), 10) || 0);
+  let hadPrevHighScore = false;
   let isNewHighScore = false;
   let combo = 0;            // consecutive "perfect" stacks
-  let cameraY = 0;          // vertical camera offset
+  let cameraY = 0;          // vertical camera offset (eased)
+  let targetCameraY = 0;    // target vertical camera offset
   let shakeAmount = 0;      // screen shake
   let perfectFlash = 0;     // perfect stack flash timer
   let titlePulse = 0;       // title animation timer
   let gameOverTimer = 0;    // time since game over for animation
+  let playStartTimer = 0;   // grace timer preventing double-tap instant drop
   let fallingBlock = null;  // the block that fell (for game-over anim)
   let lastTimestamp = 0;
+  let lastTouchTime = -1000;
 
   // ---- Canvas & Viewport Setup ----
   const canvas = document.getElementById("game");
@@ -107,8 +364,9 @@
     const oldDPR = DPR;
 
     DPR = Math.min(window.devicePixelRatio || 1, 2);
-    W = Math.max(1, window.innerWidth);
-    H = Math.max(1, window.innerHeight);
+    const vp = window.visualViewport;
+    W = Math.max(1, Math.round(vp ? vp.width : window.innerWidth));
+    H = Math.max(1, Math.round(vp ? vp.height : window.innerHeight));
     S = Math.min(W, H);
 
     if (oldS > 0 && W === oldW && H === oldH && DPR === oldDPR) {
@@ -139,7 +397,8 @@
         b.y = newBaseY - i * bh;
       }
 
-      cameraY = getCameraY(blocks.length, H, S);
+      targetCameraY = getCameraY(blocks.length, H, S);
+      cameraY = targetCameraY;
 
       if (activeBlock) {
         if (activeBlock.normW === undefined) {
@@ -188,11 +447,39 @@
   }
   resize();
 
+  // ---- Mute Button Geometry ----
+  function getMuteBtnRect() {
+    const size = clamp(S * 0.068, 28, 44);
+    const pad = Math.max(10, S * 0.022);
+    return { x: pad, y: pad, w: size, h: size };
+  }
+
+  function isPointInMuteBtn(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    const b = getMuteBtnRect();
+    const hitPad = 6;
+    return (
+      x >= b.x - hitPad &&
+      x <= b.x + b.w + hitPad &&
+      y >= b.y - hitPad &&
+      y <= b.y + b.h + hitPad
+    );
+  }
+
   // ---- Particle System ----
+  function pushParticle(p) {
+    if (particles.length >= MAX_PARTICLES) {
+      particles.shift();
+    }
+    particles.push(p);
+  }
+
   function spawnParticles(x, y, w, h, color, dir) {
     const scale = S / 720;
     for (let i = 0; i < PARTICLE_COUNT; i++) {
-      particles.push({
+      pushParticle({
         x: x + rand(-w * 0.1, w * 1.1),
         y: y + rand(0, h),
         vx: (dir > 0 ? rand(1, 5) : rand(-5, -1)) * scale,
@@ -205,7 +492,7 @@
     }
     // Sparkle particles
     for (let i = 0; i < 8; i++) {
-      particles.push({
+      pushParticle({
         x: x + rand(0, w),
         y: y + rand(0, h),
         vx: rand(-3, 3) * scale,
@@ -231,39 +518,59 @@
   }
 
   // ---- Input Handling ----
-  let inputPressed = false;
-
   function handleInput() {
     if (state === STATE.TITLE) {
+      sfx.playStart();
       startGame();
     } else if (state === STATE.PLAYING) {
       dropBlock();
     } else if (state === STATE.GAME_OVER && gameOverTimer > 0.8) {
+      sfx.playRestart();
       startGame();
     }
   }
 
   document.addEventListener("keydown", function (e) {
-    if (e.code === "Space" || e.code === "Enter") {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    sfx.unlock();
+
+    if (e.code === "KeyM") {
+      if (!e.repeat) {
+        e.preventDefault();
+        sfx.toggleMute();
+      }
+      return;
+    }
+
+    if (e.code === "Space" || e.code === "Enter" || e.code === "NumpadEnter") {
       e.preventDefault();
-      if (!inputPressed) {
-        inputPressed = true;
+      if (!e.repeat) {
         handleInput();
       }
     }
   });
-  document.addEventListener("keyup", function (e) {
-    if (e.code === "Space" || e.code === "Enter") {
-      inputPressed = false;
-    }
-  });
 
   canvas.addEventListener("mousedown", function (e) {
+    if (e.button !== 0) return;
+    if (performance.now() - lastTouchTime < 500) return;
     e.preventDefault();
+    sfx.unlock();
+    if (isPointInMuteBtn(e.clientX, e.clientY)) {
+      sfx.toggleMute();
+      return;
+    }
     handleInput();
   });
   canvas.addEventListener("touchstart", function (e) {
+    lastTouchTime = performance.now();
+    if (e.touches.length > 1) return;
     e.preventDefault();
+    sfx.unlock();
+    const touch = e.touches[0];
+    if (touch && isPointInMuteBtn(touch.clientX, touch.clientY)) {
+      sfx.toggleMute();
+      return;
+    }
     handleInput();
   }, { passive: false });
 
@@ -273,12 +580,15 @@
     blocks = [];
     particles = [];
     score = 0;
+    hadPrevHighScore = highScore > 0;
     isNewHighScore = false;
     combo = 0;
     cameraY = 0;
+    targetCameraY = 0;
     shakeAmount = 0;
     perfectFlash = 0;
     gameOverTimer = 0;
+    playStartTimer = 0;
     fallingBlock = null;
 
     // Place the base block centered at the bottom
@@ -322,7 +632,7 @@
 
   // ---- Drop Block Logic ----
   function dropBlock() {
-    if (!activeBlock) return;
+    if (!activeBlock || playStartTimer < 0.15) return;
 
     const ab = activeBlock;
     const prev = blocks[blocks.length - 1];
@@ -332,7 +642,8 @@
     const overlapRight = Math.min(ab.x + ab.w, prev.x + prev.w);
     const overlapWidth = overlapRight - overlapLeft;
 
-    if (overlapWidth <= 0) {
+    const minBlockWidth = Math.max(2, S * 0.005);
+    if (overlapWidth < minBlockWidth) {
       // Missed! Game over.
       fallingBlock = {
         x: ab.x, y: ab.y, w: ab.w, h: ab.h,
@@ -342,12 +653,14 @@
       state = STATE.GAME_OVER;
       gameOverTimer = 0;
       shakeAmount = 8;
+      sfx.playGameOver();
       return;
     }
 
-    // Check for "perfect" stack (very close alignment)
+    // Check for "perfect" stack (very close alignment, capped proportionally)
     const misalign = Math.abs(ab.x - prev.x);
-    const isPerfect = misalign < PERFECT_THRESHOLD * S;
+    const perfectTolerance = Math.min(PERFECT_THRESHOLD * S, prev.w * 0.25);
+    const isPerfect = misalign <= perfectTolerance;
 
     // Create the placed block from the overlap region
     const placed = {
@@ -364,8 +677,11 @@
     score++;
     if (score > highScore) {
       highScore = score;
+      if (hadPrevHighScore && !isNewHighScore) {
+        sfx.playNewHighScore();
+      }
       isNewHighScore = true;
-      localStorage.setItem("technistack_high", highScore);
+      storageSet("technistack_high", highScore);
     }
 
     if (isPerfect) {
@@ -375,11 +691,12 @@
       placed.w = prev.w;
       placed.x = prev.x;
       shakeAmount = 2;
+      sfx.playPerfect(combo);
 
       // Perfect bonus particles
       const scale = S / 720;
       for (let i = 0; i < 20; i++) {
-        particles.push({
+        pushParticle({
           x: placed.x + rand(0, placed.w),
           y: placed.y + rand(0, placed.h),
           vx: rand(-4, 4) * scale,
@@ -394,12 +711,17 @@
       combo = 0;
       shakeAmount = 3;
 
-      // Spawn particles from the sliced-off portion
-      if (ab.x < prev.x) {
+      const sliceWidth = Math.max(0, ab.w - overlapWidth);
+      const sliceRatio = ab.w > 0 ? clamp(sliceWidth / ab.w, 0, 1) : 0;
+      sfx.playStack(score);
+      sfx.playSlice(sliceRatio);
+
+      // Spawn particles from the sliced-off portion (guarded with > 0.5 px epsilon)
+      if (prev.x - ab.x > 0.5) {
         // Left slice
         spawnParticles(ab.x, ab.y, prev.x - ab.x, ab.h, ab.color, -1);
       }
-      if (ab.x + ab.w > prev.x + prev.w) {
+      if ((ab.x + ab.w) - (prev.x + prev.w) > 0.5) {
         // Right slice
         const sliceX = prev.x + prev.w;
         spawnParticles(sliceX, ab.y, (ab.x + ab.w) - sliceX, ab.h, ab.color, 1);
@@ -408,8 +730,8 @@
     placed.normW = placed.w / S;
     placed.normOffset = ((placed.x + placed.w / 2) - W / 2) / S;
 
-    // Scroll camera: keep active block vertically centered once tower reaches screen center
-    cameraY = getCameraY(blocks.length, H, S);
+    // Scroll camera smoothly: keep active block vertically centered once tower reaches screen center
+    targetCameraY = getCameraY(blocks.length, H, S);
 
     // Spawn next active block
     spawnActiveBlock(blocks.length);
@@ -421,18 +743,25 @@
     shakeAmount *= Math.pow(0.01, dt);
     if (shakeAmount < 0.1) shakeAmount = 0;
 
+    // Framerate-independent camera easing
+    cameraY = lerp(cameraY, targetCameraY, 1 - Math.exp(-10 * dt));
+    if (Math.abs(targetCameraY - cameraY) < 0.05) {
+      cameraY = targetCameraY;
+    }
+
     if (state === STATE.PLAYING && activeBlock) {
+      playStartTimer += dt;
       activeBlock.x += activeBlock.dir * activeBlock.speed * dt * 60;
 
-      // Bounce off play corridor edges (go past a bit for visual effect)
+      // Bounce off play corridor edges and reflect overshoot
       const pastEdge = activeBlock.w * 0.3;
       const maxX = playRight() + pastEdge;
       const minX = playLeft() - activeBlock.w - pastEdge;
       if (activeBlock.dir > 0 && activeBlock.x > maxX) {
-        activeBlock.x = maxX;
+        activeBlock.x = maxX - (activeBlock.x - maxX);
         activeBlock.dir = -1;
       } else if (activeBlock.dir < 0 && activeBlock.x < minX) {
-        activeBlock.x = minX;
+        activeBlock.x = minX + (minX - activeBlock.x);
         activeBlock.dir = 1;
       }
       activeBlock.normOffset = ((activeBlock.x + activeBlock.w / 2) - W / 2) / S;
@@ -444,6 +773,9 @@
         fallingBlock.vy += 0.4 * (S / 720) * dt * 60;
         fallingBlock.y += fallingBlock.vy * dt * 60;
         fallingBlock.rot += 0.03 * dt * 60;
+        if (gameOverTimer >= 2 || fallingBlock.y + cameraY > H + fallingBlock.h * 2) {
+          fallingBlock = null;
+        }
       }
     }
 
@@ -580,6 +912,60 @@
     ctx.textAlign = "right";
     ctx.fillText("HI " + highScore, W - S * 0.03, H * 0.02);
 
+    ctx.restore();
+  }
+
+  function drawMuteButton() {
+    const b = getMuteBtnRect();
+    const muted = sfx.isMuted();
+    const cx = b.x + b.w / 2;
+    const cy = b.y + b.h / 2;
+    const r = b.w * 0.24;
+
+    ctx.save();
+    // Button panel
+    ctx.fillStyle = "rgba(27, 38, 50, 0.72)";
+    ctx.strokeStyle = muted ? C.GRAY : C.LIGHTBLUE;
+    ctx.lineWidth = 1.5;
+    if (!muted) {
+      ctx.shadowColor = C.CYAN;
+      ctx.shadowBlur = 8;
+    }
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+
+    // Speaker icon
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = muted ? C.GRAY : C.CYAN;
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 1.15, cy - r * 0.42);
+    ctx.lineTo(cx - r * 0.55, cy - r * 0.42);
+    ctx.lineTo(cx + r * 0.05, cy - r * 0.95);
+    ctx.lineTo(cx + r * 0.05, cy + r * 0.95);
+    ctx.lineTo(cx - r * 0.55, cy + r * 0.42);
+    ctx.lineTo(cx - r * 1.15, cy + r * 0.42);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.lineCap = "round";
+    ctx.lineWidth = Math.max(1.5, b.w * 0.055);
+    if (muted) {
+      ctx.strokeStyle = C.RED;
+      ctx.beginPath();
+      ctx.moveTo(cx + r * 0.4, cy - r * 0.48);
+      ctx.lineTo(cx + r * 1.15, cy + r * 0.48);
+      ctx.moveTo(cx + r * 1.15, cy - r * 0.48);
+      ctx.lineTo(cx + r * 0.4, cy + r * 0.48);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = C.CYAN;
+      ctx.beginPath();
+      ctx.arc(cx + r * 0.12, cy, r * 0.55, -Math.PI * 0.35, Math.PI * 0.35);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx + r * 0.12, cy, r * 0.98, -Math.PI * 0.35, Math.PI * 0.35);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -750,7 +1136,7 @@
     // Draw active block
     if (activeBlock) {
       const ab = activeBlock;
-      const glowPulse = (GLOW_PULSE_MIN + Math.sin(time * 4) * (GLOW_PULSE_MAX - GLOW_PULSE_MIN));
+      const glowPulse = GLOW_PULSE_MIN + (Math.sin(time * 4) * 0.5 + 0.5) * (GLOW_PULSE_MAX - GLOW_PULSE_MIN);
       drawRect(
         ab.x, ab.y, ab.w, ab.h,
         ab.color, C.WHITE, ab.color,
@@ -851,11 +1237,49 @@
       drawScore();
       drawGameOver();
     }
+    drawMuteButton();
   }
+
+  // ---- Read-only Telemetry Hook ----
+  window.__TECHNI_STACK__ = {
+    getState: function () {
+      const prev = blocks.length > 0 ? blocks[blocks.length - 1] : null;
+      return {
+        state: state,
+        stateName: state === STATE.TITLE ? "TITLE" : state === STATE.PLAYING ? "PLAYING" : "GAME_OVER",
+        score: score,
+        highScore: highScore,
+        isNewHighScore: isNewHighScore,
+        combo: combo,
+        blocksCount: blocks.length,
+        activeBlock: activeBlock ? {
+          x: activeBlock.x,
+          y: activeBlock.y,
+          w: activeBlock.w,
+          h: activeBlock.h,
+          dir: activeBlock.dir,
+          speed: activeBlock.speed,
+        } : null,
+        prevBlock: prev ? {
+          x: prev.x,
+          y: prev.y,
+          w: prev.w,
+          h: prev.h,
+        } : null,
+        cameraY: cameraY,
+        targetCameraY: targetCameraY,
+        gameOverTimer: gameOverTimer,
+        playStartTimer: playStartTimer,
+        particlesCount: particles.length,
+        muteBtnRect: getMuteBtnRect(),
+        audio: sfx.getStats(),
+      };
+    },
+  };
 
   // ---- Game Loop ----
   function gameLoop(timestamp) {
-    const dt = lastTimestamp ? Math.min((timestamp - lastTimestamp) / 1000, 0.05) : 1 / 60;
+    const dt = lastTimestamp ? Math.max(0, Math.min((timestamp - lastTimestamp) / 1000, 0.05)) : 1 / 60;
     lastTimestamp = timestamp;
 
     update(dt);
