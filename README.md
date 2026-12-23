@@ -1,6 +1,6 @@
 # Techni Stack
 
-A fast-paced neon arcade tower-stacking game styled with the Arne16 color palette.
+A fast-paced neon arcade tower-stacking game styled with the Sweetie 16 color palette.
 
 ## Overview
 
@@ -42,3 +42,9 @@ techni-stack/
 | --- | --- | --- |
 | Start / Drop block / Play again | `Space`, `Enter`, or `NumpadEnter` | Left-click / Tap |
 | Mute / Unmute SFX | `M` | Top-left Mute icon |
+
+## Color Palette
+
+This game strictly uses the **Sweetie 16** palette (16 colors) from [Lospec](https://lospec.com/palette-list/sweetie-16):
+
+`#1a1c2c`, `#5d275d`, `#b13e53`, `#ef7d57`, `#ffcd75`, `#a7f070`, `#38b764`, `#257179`, `#29366f`, `#3b5dc9`, `#41a6f6`, `#73eff7`, `#f4f4f4`, `#94b0c2`, `#566c86`, `#333c57`

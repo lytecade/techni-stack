@@ -6,31 +6,45 @@
 (function () {
   "use strict";
 
-  // ---- Arne16 Color Palette ----
+  // ---- Sweetie 16 Color Palette (strict) ----
   const C = {
-    BLACK:      "#000000",
-    GRAY:       "#9D9D9D",
-    WHITE:      "#FFFFFF",
-    RED:        "#BE2633",
-    PINK:       "#E06F8B",
-    DBROWN:     "#493C2B",
-    BROWN:      "#A46422",
-    ORANGE:     "#EB8931",
-    YELLOW:     "#F7E26B",
-    DTEAL:      "#2F484E",
-    GREEN:      "#44891A",
-    LIME:       "#A3CE27",
-    NAVY:       "#1B2632",
-    BLUE:       "#005784",
-    LIGHTBLUE:  "#31A2F2",
-    CYAN:       "#B2DCFF",
+    BLACK:      "#1a1c2c",
+    PLUM:       "#5d275d",
+    RED:        "#b13e53",
+    ORANGE:     "#ef7d57",
+    YELLOW:     "#ffcd75",
+    LIME:       "#a7f070",
+    GREEN:      "#38b764",
+    DTEAL:      "#257179",
+    INDIGO:     "#29366f",
+    BLUE:       "#3b5dc9",
+    LIGHTBLUE:  "#41a6f6",
+    CYAN:       "#73eff7",
+    WHITE:      "#f4f4f4",
+    GRAY:       "#94b0c2",
+    SLATE:      "#566c86",
+    NAVY:       "#333c57",
   };
 
-  // Block colors cycle (neon-ish palette subset)
+  // Block colors cycle (Sweetie 16 vibrant subset)
   const BLOCK_COLORS = [
-    C.LIGHTBLUE, C.CYAN, C.LIME, C.ORANGE, C.PINK, C.YELLOW,
-    C.BLUE, C.GREEN, C.RED, C.GRAY,
+    C.LIGHTBLUE, C.CYAN, C.LIME, C.GREEN, C.YELLOW,
+    C.ORANGE, C.RED, C.BLUE, C.DTEAL, C.GRAY,
   ];
+
+  // Hue-shifted 3-tone slab shading ramps strictly from Sweetie 16
+  const BLOCK_RAMPS = {
+    [C.LIGHTBLUE]: { hi: C.CYAN,      shade: C.BLUE   },
+    [C.CYAN]:      { hi: C.WHITE,     shade: C.LIGHTBLUE },
+    [C.LIME]:      { hi: C.WHITE,     shade: C.GREEN  },
+    [C.GREEN]:     { hi: C.LIME,      shade: C.DTEAL  },
+    [C.YELLOW]:    { hi: C.WHITE,     shade: C.ORANGE },
+    [C.ORANGE]:    { hi: C.YELLOW,    shade: C.RED    },
+    [C.RED]:       { hi: C.ORANGE,    shade: C.PLUM   },
+    [C.BLUE]:      { hi: C.LIGHTBLUE, shade: C.INDIGO },
+    [C.DTEAL]:     { hi: C.GREEN,     shade: C.BLACK  },
+    [C.GRAY]:      { hi: C.WHITE,     shade: C.SLATE  },
+  };
 
   // ---- Game Constants ----
   const BLOCK_HEIGHT_RATIO = 0.0525;  // block height as fraction of reference scale S
@@ -815,20 +829,22 @@
 
     if (w > inset * 2 && h > inset * 2) {
       const innerW = w - inset * 2;
-      // Top inner highlight for blocky 3D bevel
-      ctx.fillStyle = "rgba(255,255,255,0.15)";
-      ctx.fillRect(x + inset, y + inset, innerW, Math.max(1, (h - inset * 2) * 0.32));
-      // Bottom inner shade for depth
-      const shadeH = Math.max(1, (h - inset * 2) * 0.22);
-      ctx.fillStyle = "rgba(0,0,0,0.18)";
-      ctx.fillRect(x + inset, y + h - inset - shadeH, innerW, shadeH);
+      const ramp = BLOCK_RAMPS[fill];
+      if (ramp) {
+        // Hue-shifted Sweetie 16 3-tone bevels
+        ctx.fillStyle = ramp.hi;
+        ctx.fillRect(x + inset, y + inset, innerW, Math.max(1, (h - inset * 2) * 0.24));
+        const shadeH = Math.max(1, (h - inset * 2) * 0.24);
+        ctx.fillStyle = ramp.shade;
+        ctx.fillRect(x + inset, y + h - inset - shadeH, innerW, shadeH);
+      }
     }
     ctx.restore();
   }
 
   function drawGrid() {
     ctx.save();
-    ctx.globalAlpha = 0.08;
+    ctx.globalAlpha = 0.09;
     ctx.strokeStyle = C.LIGHTBLUE;
     ctx.lineWidth = 1;
     const gridSize = S * 0.04;
@@ -851,8 +867,8 @@
 
   function drawScanlines() {
     ctx.save();
-    ctx.globalAlpha = 0.04;
-    ctx.fillStyle = C.BLACK;
+    ctx.globalAlpha = 0.06;
+    ctx.fillStyle = C.NAVY;
     for (let y = 0; y < H; y += 3) {
       ctx.fillRect(0, y, W, 1);
     }
@@ -865,8 +881,8 @@
       W / 2, H / 2, S * 0.25,
       W / 2, H / 2, Math.max(W, H) * 0.75
     );
-    grad.addColorStop(0, "rgba(0,0,0,0)");
-    grad.addColorStop(1, "rgba(0,0,0,0.5)");
+    grad.addColorStop(0, "rgba(26,28,44,0)");
+    grad.addColorStop(1, "rgba(26,28,44,0.55)");
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, W, H);
     ctx.restore();
@@ -924,8 +940,8 @@
 
     ctx.save();
     // Button panel
-    ctx.fillStyle = "rgba(27, 38, 50, 0.72)";
-    ctx.strokeStyle = muted ? C.GRAY : C.LIGHTBLUE;
+    ctx.fillStyle = "rgba(51, 60, 87, 0.78)";
+    ctx.strokeStyle = muted ? C.SLATE : C.LIGHTBLUE;
     ctx.lineWidth = 1.5;
     if (!muted) {
       ctx.shadowColor = C.CYAN;
@@ -1041,8 +1057,8 @@
     ctx.textBaseline = "middle";
 
     // Dim overlay
-    ctx.globalAlpha = fadeIn * 0.5;
-    ctx.fillStyle = C.NAVY;
+    ctx.globalAlpha = fadeIn * 0.65;
+    ctx.fillStyle = C.BLACK;
     ctx.fillRect(0, 0, W, H);
 
     ctx.globalAlpha = fadeIn;
@@ -1089,7 +1105,7 @@
     ctx.clearRect(0, 0, W, H);
 
     // Background
-    ctx.fillStyle = C.NAVY;
+    ctx.fillStyle = C.BLACK;
     ctx.fillRect(0, 0, W, H);
 
     drawGrid();
